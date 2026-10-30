@@ -50,6 +50,8 @@ static int gSockFd = -1;
 
 static ClBoolT gClTestSetupInitialized = CL_FALSE;
     
+pthread_mutex_t socket_send_mutex;
+
 /*Functions*/
 static ClRcT clTestSetupClientForMsgSend(void);
 
@@ -153,6 +155,8 @@ clTestSetupClientForMsgSend(void)
 
     gSockFd = sockfd;
 
+    pthread_mutex_init(&socket_send_mutex, NULL);    
+
     return CL_OK;
 
 setup_failed:
@@ -251,9 +255,9 @@ clTestSendInfo(SaNameT compName,
         csiName.length -= 1;
     }
     
-    msgLen = (4 * (CL_TEST_INFO_TYPE_LEN + CL_TEST_MSG_LENGTH_LEN))
+    msgLen = (5 * (CL_TEST_INFO_TYPE_LEN + CL_TEST_MSG_LENGTH_LEN))
              + compName.length + siName.length + csiName.length
-             + CL_TEST_HA_STATE_LEN ;
+             + CL_TEST_HA_STATE_LEN + sizeof(ClUint64T);
     
              
     buff = (ClCharT*) clHeapAllocate(msgLen);
@@ -325,6 +329,24 @@ clTestSendInfo(SaNameT compName,
     buff += CL_TEST_HA_STATE_LEN;
     /********************************************/    
 
+    pthread_mutex_lock(&socket_send_mutex);
+
+    infoType = (ClCharT)5;
+    memcpy(buff, &infoType, CL_TEST_INFO_TYPE_LEN);
+    buff += CL_TEST_INFO_TYPE_LEN;
+
+    struct timeval now;
+    gettimeofday(&now,NULL);
+    ClUint64T t = now.tv_sec*1000000+now.tv_usec;
+    ClUint64T val = htobe64(t);
+    length = htons(sizeof(val));
+    memcpy(buff, &length, CL_TEST_MSG_LENGTH_LEN);
+    buff += CL_TEST_MSG_LENGTH_LEN;
+    
+    memcpy(buff, &val, sizeof(val));
+    buff += sizeof(val);
+    //pthread_mutex_unlock(&socket_send_mutex);
+    
     if(-1 == clTestSend(msgLen, msg))
     {
         clHeapFree(msg);
@@ -333,12 +355,12 @@ clTestSendInfo(SaNameT compName,
     }
     clHeapFree(msg);
     
-    clprintf(CL_LOG_SEV_NOTICE, "Sent compName[%.*s] siName[%.*s] csiName[%.*s] haState[%hhd]",
+    clprintf(CL_LOG_SEV_NOTICE, "Sent compName[%.*s] siName[%.*s] csiName[%.*s] haState[%hhd], seq_num [%lu]",
              compName.length, compName.value,
              siName.length, siName.value,
              csiName.length, csiName.value,
-             amfHaState);
-    
+             amfHaState, be64toh(val));
+    pthread_mutex_unlock(&socket_send_mutex);
     return CL_OK;
 }
 
@@ -465,6 +487,7 @@ static ClRcT clTestSetupFinalize(void)
     if(gSockFd > 0) close(gSockFd);
     if(gAmsMgmtHandle)
         clAmsMgmtFinalize(gAmsMgmtHandle);
+    pthread_mutex_destroy(&socket_send_mutex);
     return CL_OK;
 }
 
