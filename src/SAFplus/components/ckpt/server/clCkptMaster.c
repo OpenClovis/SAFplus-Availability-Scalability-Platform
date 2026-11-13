@@ -1957,7 +1957,10 @@ ClRcT _clCkptMasterCloseNoLock(ClHandleT         clientHdl,
     if ( CL_OK != (rc = clCntAllNodesForKeyDelete(pPeerInfo->ckptList,
                                                   (ClPtrT)(ClWordT)clientHdl)))
     {
-        CKPT_DEBUG_E(("ClientHdl %#llX Delete from list failed", clientHdl));
+        clLogWarning("CKP", "MSTR",
+                     "ClientHdl [%#llX] not in peer [%d] ckptList (rc=0x%x, flag=%u); aborting duplicate close",
+                     clientHdl, localAddr, rc, flag);
+        goto exitOnErrorBeforeHdlCheckout;
     }
                     
     /*
@@ -1988,6 +1991,13 @@ ClRcT _clCkptMasterCloseNoLock(ClHandleT         clientHdl,
     /* 
      * Decrement the checkpoint reference count.
      */
+    if (pStoredData->refCount == 0)
+    {
+        clLogCritical("CKP", "MGT",
+                      "Ckpt [%.*s] masterHdl [%#llX] refCount already 0 on close of clientHdl [%#llX] from addr [%d] flag [%u]",
+                      pStoredData->name.length, pStoredData->name.value, masterHdl, clientHdl, localAddr, flag);
+        goto exitOnError;
+    }
     pStoredData->refCount--;
     clLogInfo("CKP","MGT","Checkpoint [%s] reference count decremented.  Now [%d].", pStoredData->name.value, pStoredData->refCount);
 
@@ -2030,8 +2040,14 @@ ClRcT _clCkptMasterCloseNoLock(ClHandleT         clientHdl,
             else
                 retenTime = pStoredData->attrib.retentionDuration;
 
-            if(!retenTime)
+            ClUint32T replicaCount = 0;
+            rc = clCntSizeGet(pStoredData->replicaList, &replicaCount);
+            CKPT_ERR_CHECK(CL_CKPT_SVR,CL_DEBUG_ERROR,
+                ("Invalid replica list rc[0x %x]\n", rc), rc);
+            if (!retenTime && replicaCount == 1)
                 goto out_delete;
+            if (!retenTime && replicaCount != 1)
+                goto exitOnError;
 
             if(retenTime != CL_TIME_END)
             {
@@ -2072,7 +2088,7 @@ ClRcT _clCkptMasterCloseNoLock(ClHandleT         clientHdl,
                      * Delete the checkpoint locally and inform active replica .
                      */
                     rc = ckptMasterLocalCkptDelete(masterHdl);
-                    if( CL_OK != NULL)
+                    if( CL_OK != rc)
                     {
                         CKPT_DEBUG_E(("Failed to delete the checkpoint"));
                     }    

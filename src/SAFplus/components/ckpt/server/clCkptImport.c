@@ -522,43 +522,59 @@ ClRcT clCkptMasterPeerUpdateNoLock(ClIocPortT        portId,
              * Incase of node down close all client Hdl.
              * Delete the ckpt Hdls from the client handle List.
              */
+            ClUint32T  listSize   = 0;
+            ClHandleT  *pCloseHdls = NULL;
+            ClUint32T  closeCount = 0;
+            ClUint32T  i          = 0;
             clLogDebug(CL_CKPT_AREA_MAS_DEP, CL_CKPT_CTX_PEER_DOWN, 
                   "Closing the opened handles from this slot id [%d]...", 
                    localAddr);
-            clCntFirstNodeGet(pPeerInfo->ckptList,&nodeHdl);
-            while(nodeHdl != 0)
+            if (gCkptSvr->masterInfo.masterAddr == gCkptSvr->localAddr &&
+                CL_OK == clCntSizeGet(pPeerInfo->ckptList, &listSize) &&
+                listSize > 0)
             {
-                rc = clCntNodeUserDataGet(pPeerInfo->ckptList,nodeHdl,
-                        (ClCntDataHandleT *)&pPeerInfoDH);
-                if( CL_OK != rc )
+                pCloseHdls = clHeapCalloc(listSize, sizeof(ClHandleT));
+                if (NULL == pCloseHdls)
                 {
+                    rc = CL_CKPT_ERR_NO_MEMORY;
                     clLogError(CL_CKPT_AREA_MAS_DEP, CL_CKPT_CTX_PEER_DOWN, 
-                            "Not able get the data for node handle rc[0x %x]",
+                            "No memory to allocate close handles, rc [0x%x]",
                             rc);
                     goto exitOnError;
                 }
-                clCntNextNodeGet(pPeerInfo->ckptList,nodeHdl,&tempHdl);
-                if ( (flag == CL_CKPT_COMP_DOWN && 
-                     pPeerInfoDH->appPortNum == portId) || 
-                     (flag == CL_CKPT_NODE_DOWN) )
+                clCntFirstNodeGet(pPeerInfo->ckptList, &nodeHdl);
+                while (nodeHdl != 0 && closeCount < listSize)
                 {
-                    /*
-                     * Close the checkpoint hdl but dont delete the entry from
-                     * masterHdl list.
-                     */
-                    if(gCkptSvr->masterInfo.masterAddr == 
-                                    gCkptSvr->localAddr) 
-                    {                                    
-                        clLogInfo(CL_CKPT_AREA_MAS_DEP,
-                                  CL_CKPT_CTX_PEER_DOWN, 
-                                  "Closing the handle [%#llX]...", 
-                                  pPeerInfoDH->clientHdl);
-                        _clCkptMasterCloseNoLock(pPeerInfoDH->clientHdl, 
-                        localAddr, !CL_CKPT_MASTER_HDL); 
-                    }    
+                    rc = clCntNodeUserDataGet(pPeerInfo->ckptList, nodeHdl,
+                                              (ClCntDataHandleT *)&pPeerInfoDH);
+                    if (CL_OK != rc)
+                    {
+                        clHeapFree(pCloseHdls);
+                        clLogError(CL_CKPT_AREA_MAS_DEP, CL_CKPT_CTX_PEER_DOWN, 
+                                   "Not able get the data for node handle rc[0x %x]",
+                                   rc);
+                        goto exitOnError;
+                    }
+                    clCntNextNodeGet(pPeerInfo->ckptList, nodeHdl, &tempHdl);
+                    if ((flag == CL_CKPT_COMP_DOWN && 
+                         pPeerInfoDH->appPortNum == portId) || 
+                        (flag == CL_CKPT_NODE_DOWN))
+                    {
+                        pCloseHdls[closeCount++] = pPeerInfoDH->clientHdl;
+                    }
+                    nodeHdl = tempHdl;
+                    tempHdl = 0;    
                 }
-                nodeHdl = tempHdl;
-                tempHdl = 0; 
+                for (i = 0; i < closeCount; i++)
+                {
+                    clLogInfo(CL_CKPT_AREA_MAS_DEP,
+                              CL_CKPT_CTX_PEER_DOWN, 
+                              "Closing the handle [%#llX]...", 
+                              pCloseHdls[i]);
+                    _clCkptMasterCloseNoLock(pCloseHdls[i], 
+                                             localAddr, !CL_CKPT_MASTER_HDL);
+                }
+                clHeapFree(pCloseHdls);
             }
         }
         else if (flag == CL_CKPT_SVR_DOWN)
